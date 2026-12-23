@@ -2,7 +2,9 @@
 
 # 100B VTubers 游戏助手
 
-为网页版 [100B VTubers](https://laplace.live/100bv) 编写的非官方 Tampermonkey 脚本。当前版本为 **1.5.0**。
+为网页版 [100B VTubers](https://laplace.live/100bv) 编写的非官方 Tampermonkey 脚本。当前版本为 **1.5.1**。
+
+1.5.1 已适配游戏的 IndexedDB 存档。更新脚本后请刷新游戏页面。原有 JSON 备份仍可导入，正常显示进度的玩家无需重新导入。
 
 **[安装或更新脚本](https://raw.githubusercontent.com/zuowanxiao/100bv-game-assistant/refs/heads/main/100bv-auto-claim.user.js)**
 

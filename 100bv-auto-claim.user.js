@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         100B VTubers 市场自动领包
 // @namespace    https://laplace.live/100bv
-// @version      1.5.0
+// @version      1.5.1
 // @updateURL    https://raw.githubusercontent.com/zuowanxiao/100bv-game-assistant/refs/heads/main/100bv-auto-claim.user.js
 // @downloadURL  https://raw.githubusercontent.com/zuowanxiao/100bv-game-assistant/refs/heads/main/100bv-auto-claim.user.js
 // @description  自动领包、快速开包、存档、300 倍变速和奖杯辅助。
@@ -302,8 +302,90 @@
     const shouldClaim = () => autoClaim || packTaskActive();
     const shouldOpen = () => autoOpen || packTaskActive();
 
+    // The game commits the JSON and its revision together, then notifies other tabs.
+    let database, cachedState, cachedRevision = -1;
+    const saveChannel = typeof indexedDB !== 'undefined' && typeof BroadcastChannel !== 'undefined'
+      ? new BroadcastChannel('laplace-game-saves') : null;
+
+    async function gameDatabase() {
+      if (!database && indexedDB.databases) {
+        for (let tries = 0; tries < 30; tries++) {
+          if ((await indexedDB.databases()).some(db => db.name === 'LaplaceGames')) break;
+          if (tries === 29) throw new Error('游戏尚未创建存档数据库，请刷新游戏。');
+          await wait(100);
+        }
+      }
+      if (!database) database = new Promise((resolve, reject) => {
+        const open = indexedDB.open('LaplaceGames');
+        // Only the game should create its schema.
+        open.onupgradeneeded = () => open.transaction.abort();
+        open.onerror = () => reject(new Error('游戏存档尚未初始化，请等游戏加载完成。'));
+        open.onsuccess = () => {
+          const db = open.result;
+          db.onversionchange = db.onclose = () => { database = undefined; db.close(); };
+          resolve(db);
+        };
+      }).catch(error => { database = undefined; throw error; });
+      return database;
+    }
+
+    async function gameSave(change) {
+      if (typeof indexedDB === 'undefined') {
+        const raw = localStorage.getItem(saveKey);
+        const next = change?.(raw);
+        if (next === null) localStorage.removeItem(saveKey);
+        else if (next !== undefined) localStorage.setItem(saveKey, next);
+        return next === undefined ? raw : next;
+      }
+      const db = await gameDatabase();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(['saves', 'revisions'], change ? 'readwrite' : 'readonly');
+        const saves = tx.objectStore('saves'), revisions = tx.objectStore('revisions');
+        const read = saves.get(saveKey), revision = revisions.get(saveKey);
+        let raw, rev, failure, changed = false;
+        revision.onsuccess = () => {
+          try {
+            raw = read.result ?? null;
+            rev = revision.result ?? 0;
+            if ((raw !== null && typeof raw !== 'string') || !Number.isSafeInteger(rev)) throw new Error('游戏存档格式已变化。');
+            const next = change?.(raw);
+            if (next === undefined || next === raw) return;
+            if (next === null) saves.delete(saveKey);
+            else saves.put(next, saveKey);
+            revisions.put(++rev, saveKey);
+            raw = next;
+            changed = true;
+          } catch (error) { failure = error; tx.abort(); }
+        };
+        tx.onabort = () => reject(failure || tx.error || new Error('游戏存档操作中断。'));
+        tx.oncomplete = () => {
+          try {
+            if (rev >= cachedRevision) {
+              cachedState = raw ? parseSave(raw) : null;
+              cachedRevision = rev;
+            }
+            if (changed) saveChannel?.postMessage({ key: saveKey, rev });
+            resolve(raw);
+          } catch (error) { reject(error); }
+        };
+      });
+    }
+
     function currentSave() {
+      if (typeof indexedDB !== 'undefined') return cachedState;
       try { return JSON.parse(localStorage.getItem(saveKey)); } catch { return null; }
+    }
+
+    function refreshProgress() {
+      void gameSave().catch(() => { cachedState = null; });
+    }
+    if (saveChannel) saveChannel.onmessage = ({ data }) => {
+      if (data?.key === saveKey && data.rev > cachedRevision) refreshProgress();
+    };
+    if (typeof indexedDB !== 'undefined') {
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshProgress(); });
+      window.addEventListener('pageshow', refreshProgress);
+      if (!saveChannel) setInterval(refreshProgress, 500);
     }
 
     function gameDay(time) {
@@ -329,15 +411,18 @@
       return true;
     }
 
-    function settleClock(simulatedNow, actualNow, previousDeadline) {
+    async function settleClock(simulatedNow, actualNow, previousDeadline) {
       if (localStorage.getItem(clockMarker) === 'gifts') {
         localStorage.removeItem(clockMarker);
         return false;
       }
-      const raw = localStorage.getItem(saveKey);
-      const state = raw ? parseSave(raw) : null;
-      const changed = rebaseCooldown(state, simulatedNow, actualNow, previousDeadline);
-      if (changed) localStorage.setItem(saveKey, JSON.stringify(state));
+      let changed = false;
+      await gameSave(raw => {
+        if (!raw) return;
+        const state = parseSave(raw);
+        changed = rebaseCooldown(state, simulatedNow, actualNow, previousDeadline);
+        if (changed) return JSON.stringify(state);
+      });
       localStorage.removeItem(clockMarker);
       return changed;
     }
@@ -353,13 +438,14 @@
           }
           if (localStorage.getItem(clockMarker)) {
             const now = realNow();
-            if (settleClock(now, now)) {
+            if (await settleClock(now, now)) {
               location.reload();
               return;
             }
           }
           if (!enable) return;
-          const state = parseSave(localStorage.getItem(saveKey));
+          const raw = await gameSave();
+          const state = raw ? parseSave(raw) : { market: { basicAt: 0 } };
           const hours = packHours[mode];
           const byDay = mode === 'streak' || mode === 'gifts';
           if (mode === 'market' && !Number.isSafeInteger(state.market?.basicAt)) throw new Error('暂时无法读取市场存档');
@@ -411,7 +497,7 @@
       }
     }
 
-    function recoverStreakView() {
+    async function recoverStreakView() {
       const state = currentSave();
       if (!state) return;
       if (recoveredAfterPack === state.packsOpened) {
@@ -420,15 +506,18 @@
         return;
       }
       sessionStorage.setItem(streakResumeKey, JSON.stringify({ time: Date.now(), opened: state.packsOpened, mode: timedPackMode ?? 'streak' }));
-      stopClock(false);
-      location.reload();
+      if (await stopClock(false)) location.reload();
     }
 
-    function stopClock(reload, reloadIfRebased = false) {
+    let settling = false;
+    async function stopClock(reload, reloadIfRebased = false) {
+      if (settling || !releaseClock) return false;
+      settling = true;
       let cooldownChanged;
       try {
-        cooldownChanged = settleClock(Date.now(), realNow(), originalDeadline);
+        cooldownChanged = await settleClock(Date.now(), realNow(), originalDeadline);
       } catch (error) {
+        settling = false;
         stopRequestedAt = 0;
         showOptions();
         speedButton.title = `未能结算冷却：${error.message}`;
@@ -444,9 +533,11 @@
       advanceVirtualDay = undefined;
       advanceToMarketRefill = undefined;
       stopRequestedAt = 0;
+      settling = false;
       release();
       showOptions();
       if (reload || (reloadIfRebased && cooldownChanged)) location.reload();
+      return true;
     }
 
     function canStopClock() {
@@ -922,7 +1013,7 @@
           }, '请先关闭游戏弹窗。');
         }
       } finally {
-        if (giftsMode) stopClock(false);
+        if (giftsMode) await stopClock(false);
         const total = currentSave()?.metrics?.gifts ?? 0;
         showTrophyStatus('奖杯辅助', `兑换 ${total}/${giftTarget}，本次成功 ${accepted}，跳过 ${skipped}`);
       }
@@ -955,7 +1046,7 @@
         && (state?.earned?.[key] ?? 0) < (['night', 'dawn', 'gifts'].includes(key) ? 4 : 5));
     }
 
-    trophiesButton.addEventListener('click', () => {
+    trophiesButton.addEventListener('click', async () => {
       if (giftsMode) {
         cancelGifts = true;
         return;
@@ -972,6 +1063,8 @@
         }
         return;
       }
+      try { await gameSave(); }
+      catch (error) { window.alert(error.message); return; }
       trophyList.replaceChildren();
       for (const [, label, target, progress, action, description] of trophyProgress()) {
         const button = document.createElement('button');
@@ -1056,21 +1149,21 @@
     async function activateSaveSlot(slot) {
       ensureSaveIdle();
       const active = selectedSaveSlot();
-      const oldRaw = localStorage.getItem(saveKey);
-      if (!oldRaw) throw new Error('当前存档还未载入，请稍后再试。');
+      const oldRaw = await gameSave();
       if (slot.raw !== null) parseSave(slot.raw);
-      await accessSaveSlots('readwrite', store => store.put(makeSaveSlot(active.id, active.name, oldRaw)));
-      ensureSaveIdle();
-      if (localStorage.getItem(saveKey) !== oldRaw) throw new Error('游戏刚保存了新进度，请再点一次切换。');
-
+      const backup = oldRaw ? makeSaveSlot(active.id, active.name, oldRaw)
+        : { id: active.id, name: active.name, raw: null, summary: '新游戏' };
+      await accessSaveSlots('readwrite', store => store.put(backup));
       const next = JSON.stringify({ id: slot.id, name: slot.name, revision: crypto.randomUUID() });
-      if (slot.raw === null) localStorage.removeItem(saveKey);
-      else localStorage.setItem(saveKey, slot.raw);
+      await gameSave(raw => {
+        ensureSaveIdle();
+        if (raw !== oldRaw) throw new Error('游戏刚保存了新进度，请再点一次切换。');
+        return slot.raw;
+      });
       try {
-        // Other tabs reload after this notification, when the incoming save is already available.
         localStorage.setItem(activeSaveKey, next);
       } catch (error) {
-        localStorage.setItem(saveKey, oldRaw);
+        await gameSave(raw => raw === slot.raw ? oldRaw : undefined);
         throw error;
       }
       location.reload();
@@ -1109,7 +1202,7 @@
 
     async function renderSaveSlots() {
       const active = selectedSaveSlot();
-      const raw = localStorage.getItem(saveKey);
+      const raw = await gameSave();
       const state = raw ? parseSave(raw) : null;
       const slots = await accessSaveSlots('readonly', store => store.getAll());
       const activeRow = { ...active, summary: state ? saveSummary(state) : '等待游戏初始化' };
@@ -1154,7 +1247,7 @@
           await renderSaveSlots();
         });
         add('导出', async () => {
-          const source = current ? localStorage.getItem(saveKey) : (await accessSaveSlots('readonly', store => store.get(slot.id)))?.raw;
+          const source = current ? await gameSave() : (await accessSaveSlots('readonly', store => store.get(slot.id)))?.raw;
           saveStatus.textContent = `已发起下载。${exportSave(source, current ? '100bv-save' : '100bv-slot')}。`;
         });
         if (!current) add('删除', async () => {
@@ -1189,7 +1282,7 @@
     saveDialog.querySelector('[data-copy]').addEventListener('click', () => void manageSaves(async () => {
       if (localStorage.getItem(clockMarker)) throw new Error('请停止变速后再复制存档。');
       const active = selectedSaveSlot();
-      const raw = localStorage.getItem(saveKey);
+      const raw = await gameSave();
       if (!raw) throw new Error('当前存档还未载入，请稍后再试。');
       await accessSaveSlots('readwrite', store => store.put(makeSaveSlot(crypto.randomUUID(), `${active.name.slice(0, 36)} 副本`, raw)));
       await renderSaveSlots();
@@ -1446,7 +1539,7 @@
     }
 
     function check() {
-      if (favoriting || guidingTrophy || !gamePath.test(location.pathname)) return;
+      if (settling || favoriting || guidingTrophy || !gamePath.test(location.pathname)) return;
       const now = realNow();
       if (!releaseClock && localStorage.getItem(clockMarker)) {
         if (now >= nextRecoveryAt) {
@@ -1519,23 +1612,30 @@
     setInterval(check, 450);
     document.addEventListener('visibilitychange', check);
     window.addEventListener('blur', check);
-    const shareResume = sessionStorage.getItem(shareResumeKey);
-    if (shareResume) {
-      sessionStorage.removeItem(shareResumeKey);
-      const job = JSON.parse(shareResume);
-      const current = currentSave()?.metrics?.shares ?? 0;
-      if (Number.isFinite(job.startedAt) && realNow() - job.at < 90_000 && current >= job.progress && current < shareTarget) {
-        void runTrophyAction(() => runShareBatch(job, true));
+    async function resumeTasks() {
+      if (typeof indexedDB !== 'undefined') {
+        while (!document.querySelector('nav[aria-label="游戏导航"]') && gamePath.test(location.pathname)) await wait(250);
+        await gameSave().catch(() => {});
       }
+      const shareResume = sessionStorage.getItem(shareResumeKey);
+      if (shareResume) {
+        sessionStorage.removeItem(shareResumeKey);
+        const job = JSON.parse(shareResume);
+        const current = currentSave()?.metrics?.shares ?? 0;
+        if (Number.isFinite(job.startedAt) && realNow() - job.at < 90_000 && current >= job.progress && current < shareTarget) {
+          void runTrophyAction(() => runShareBatch(job, true));
+        }
+      }
+      const resume = sessionStorage.getItem(streakResumeKey);
+      if (resume) {
+        sessionStorage.removeItem(streakResumeKey);
+        const { time, opened, mode = 'streak' } = JSON.parse(resume);
+        recoveredAfterPack = opened;
+        if (Number.isFinite(time) && (mode === 'streak' || Object.hasOwn(packHours, mode))) void requestClock(true, mode, time);
+      }
+      check();
     }
-    const resume = sessionStorage.getItem(streakResumeKey);
-    if (resume) {
-      sessionStorage.removeItem(streakResumeKey);
-      const { time, opened, mode = 'streak' } = JSON.parse(resume);
-      recoveredAfterPack = opened;
-      if (Number.isFinite(time) && (mode === 'streak' || Object.hasOwn(packHours, mode))) void requestClock(true, mode, time);
-    }
-    check();
+    void resumeTasks();
   }
 
   if (document.body) start();

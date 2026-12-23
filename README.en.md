@@ -2,7 +2,9 @@
 
 # 100B VTubers Assistant
 
-An unofficial Tampermonkey userscript for the browser game [100B VTubers](https://laplace.live/100bv). Current version: **1.5.0**.
+An unofficial Tampermonkey userscript for the browser game [100B VTubers](https://laplace.live/100bv). Current version: **1.5.1**.
+
+Version 1.5.1 supports the game’s new IndexedDB saves. Refresh the game after updating. Existing JSON backups can still be imported. If your progress is visible, you can keep playing without importing anything.
 
 **[Install or update the userscript](https://raw.githubusercontent.com/zuowanxiao/100bv-game-assistant/refs/heads/main/100bv-auto-claim.user.js)**
 
