@@ -1564,7 +1564,7 @@
           } else {
             advanceOpening(byText(dialog, 'footer button', /^收好卡片$/), 'collect jumbo rare pack results');
           }
-        } else if (shouldOpen() && byText(dialog, 'h2', /^恭喜获得$/)
+        } else if (shouldOpen() && byText(dialog, 'h2', /^(恭喜获得|天选之人|锦鲤附体|手气真好|小有运气|平平无奇)$/)
           && byText(dialog, 'footer button', /^(再开十包|开启剩余\s*\d+\s*包)/)) {
           press(byText(dialog, 'footer button', /^收好卡片$/), 'collect bulk pack results', 600);
         } else if (shouldOpen() && /等级提升/.test(text(dialog)) && /宝箱奖励/.test(text(dialog))) {
