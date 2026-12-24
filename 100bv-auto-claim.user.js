@@ -1,9 +1,7 @@
 // ==UserScript==
 // @name         100B VTubers 市场自动领包
 // @namespace    https://laplace.live/100bv
-// @version      1.5.1
-// @updateURL    https://raw.githubusercontent.com/zuowanxiao/100bv-game-assistant/refs/heads/main/100bv-auto-claim.user.js
-// @downloadURL  https://raw.githubusercontent.com/zuowanxiao/100bv-game-assistant/refs/heads/main/100bv-auto-claim.user.js
+// @version      1.5.1-fix
 // @description  自动领包、快速开包、存档、300 倍变速和奖杯辅助。
 // @match        https://laplace.live/100bv*
 // @run-at       document-start
@@ -1558,7 +1556,7 @@
       if (dialog) {
         if (byText(dialog, 'h1, h2, h3, [role="heading"]', /^稀有度变动$/)) {
           press(byText(dialog, 'button', /^关闭$/), 'rarity changes', 600);
-        } else if (shouldOpen() && byText(dialog, 'h2', /^恭喜获得$/)
+        } else if (shouldOpen() && byText(dialog, 'h2', /^（恭喜获得|天选之人|锦鲤附体|手气真好|小有运气|平平无奇)$/)
           && byText(dialog, 'header p', /^超大稀有包$/)) {
           const skip = byText(dialog, 'button', /^跳过$/) ?? dialog.querySelector('button[aria-label="跳过"]');
           if (visible(skip)) {
